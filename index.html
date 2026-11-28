@@ -581,3 +581,204 @@ function bindStatic(){
   $('#waterMinus').onclick=()=>{const d=ensureDay(U.date);d.water=Math.max((d.water||0)-1,0);save();renderDay()};
   $$('.nav-b button').forEach(b=>b.onclick=()=>show(b.dataset.v));
 }
+
+/* ================= الجزء 3: المكتبة والوصفات ================= */
+const r2=n=>Math.round((+n||0)*100)/100;
+const byFav=(a,b)=>(!!b.fav-!!a.fav)||String(a.name).localeCompare(String(b.name),'ar');
+const starBtn=(on,attr)=>`<button class="icon-btn star ${on?'on':''}" ${attr} aria-label="مفضلة">${on?'★':'☆'}</button>`;
+
+/* ---------- مكتبة الأطعمة ---------- */
+function renderLib(){
+  const si=$('#libSearch');si.oninput=renderLib;
+  const q=norm(si.value);
+  const list=S.foods.filter(f=>!q||norm(f.name).includes(q)).sort(byFav);
+  const box=$('#libList');
+  box.innerHTML=list.length?list.map(f=>`<div class="list-item">
+    ${starBtn(f.fav,'data-star="'+f.id+'"')}
+    <div class="nm" data-fe="${f.id}" style="cursor:pointer">${esc(f.name)}<small>لكل 100 جم: ${fmt(f.kcal)} سعرة · ب ${fmt(f.p,1)} · ك ${fmt(f.c,1)} · د ${fmt(f.f,1)}${f.serv>0?' · '+esc(f.servName||'حصة')+' = '+fmt(f.serv,1)+' جم':''}</small></div>
+    <button class="icon-btn" data-fe="${f.id}" aria-label="تعديل">✎</button>
+    <button class="icon-btn" data-fd="${f.id}" aria-label="حذف">🗑</button>
+  </div>`).join(''):'<div class="empty">لا توجد نتائج</div>';
+  $$('[data-star]',box).forEach(b=>b.onclick=()=>{const f=S.foods.find(x=>x.id===b.dataset.star);if(f){f.fav=!f.fav;save();renderLib()}});
+  $$('[data-fe]',box).forEach(b=>b.onclick=()=>openFoodForm(b.dataset.fe));
+  $$('[data-fd]',box).forEach(b=>b.onclick=()=>{
+    const f=S.foods.find(x=>x.id===b.dataset.fd);
+    if(f&&confirm('حذف «'+f.name+'» من المكتبة؟')){S.foods=S.foods.filter(x=>x.id!==f.id);save();renderLib();toast('تم الحذف')}
+  });
+}
+function openFoodForm(id){
+  const f=id?S.foods.find(x=>x.id===id):null;
+  const md=openModal(`<h3>${f?'تعديل طعام':'طعام جديد'} <button class="icon-btn" data-close aria-label="إغلاق">✕</button></h3>
+    <label>الاسم</label><input id="fN" value="${esc(f?f.name:'')}" placeholder="مثال: خبز بر">
+    <div class="hint">القيم التالية لكل 100 جرام</div>
+    <div class="row"><div><label>السعرات</label><input id="fK" inputmode="decimal" value="${f?r2(f.kcal):''}"></div><div><label>بروتين (جم)</label><input id="fP" inputmode="decimal" value="${f?r2(f.p):''}"></div></div>
+    <div class="row"><div><label>كارب (جم)</label><input id="fC" inputmode="decimal" value="${f?r2(f.c):''}"></div><div><label>دهون (جم)</label><input id="fF" inputmode="decimal" value="${f?r2(f.f):''}"></div></div>
+    <div class="row"><div><label>وزن الحصة بالجرام (اختياري)</label><input id="fS" inputmode="decimal" value="${f&&f.serv>0?r2(f.serv):''}" placeholder="مثال: 50"></div><div><label>اسم الحصة</label><input id="fSN" value="${f&&f.serv>0?esc(f.servName||''):''}" placeholder="مثال: بيضة"></div></div>
+    <div class="hint">إن تركتِ السعرات فارغة فستُحسب من الماكروز تلقائيًا.</div>
+    <button class="btn block" id="fOk" style="margin-top:12px">حفظ</button>`);
+  $('#fOk',md).onclick=()=>{
+    const name=$('#fN',md).value.trim();
+    if(!name){toast('اكتبي اسم الطعام');return}
+    const v=i=>{const r=$(i,md).value.trim();return r===''?0:num(r)};
+    let k=v('#fK'),p=v('#fP'),c=v('#fC'),fa=v('#fF'),sv=v('#fS');
+    if([k,p,c,fa,sv].some(x=>isNaN(x)||x<0)){toast('الأرقام يجب أن تكون صحيحة وغير سالبة');return}
+    if($('#fK',md).value.trim()==='')k=p*4+c*4+fa*9;
+    if(k<=0&&p+c+fa<=0){toast('أدخلي السعرات أو الماكروز');return}
+    const o={name,kcal:k,p,c,f:fa,serv:sv>0?sv:0,servName:sv>0?($('#fSN',md).value.trim()||'حصة'):''};
+    if(f)Object.assign(f,o);else S.foods.push({id:uid(),fav:false,...o});
+    save();closeModal();renderLib();toast('تم الحفظ ✓');
+  };
+  setTimeout(()=>$('#fN',md).focus(),60);
+}
+
+/* ---------- الوصفات ---------- */
+let R=null;   /* مسودة الوصفة قيد التحرير */
+function renderRec(){
+  const box=$('#recList');
+  if(!S.recipes.length){
+    box.innerHTML='<div class="empty">لا توجد وصفات بعد.<br>اضغطي «+ وصفة جديدة» لحساب أكلاتك المنزلية بدقة.</div>';
+    return;
+  }
+  box.innerHTML=S.recipes.slice().sort(byFav).map(r=>{
+    const t=recipeTotals(r),n=r.servings>0?r.servings:1,p=mul(t,1/n),u=r.unit||'حصة';
+    return `<div class="list-item">
+      ${starBtn(r.fav,'data-rstar="'+r.id+'"')}
+      <div class="nm" data-re="${r.id}" style="cursor:pointer">${esc(r.name)}<small>${fmt(n,1)} ${esc(u)} · لكل ${esc(u)}: ${fmt(p.k)} سعرة (ب ${fmt(p.p,1)} · ك ${fmt(p.c,1)} · د ${fmt(p.f,1)}) · الكل: ${fmt(t.k)} سعرة</small></div>
+      <button class="icon-btn" data-re="${r.id}" aria-label="تعديل">✎</button>
+      <button class="icon-btn" data-rd="${r.id}" aria-label="حذف">🗑</button>
+    </div>`;
+  }).join('');
+  $$('[data-rstar]',box).forEach(b=>b.onclick=()=>{const r=S.recipes.find(x=>x.id===b.dataset.rstar);if(r){r.fav=!r.fav;save();renderRec()}});
+  $$('[data-re]',box).forEach(b=>b.onclick=()=>openRecipe(b.dataset.re));
+  $$('[data-rd]',box).forEach(b=>b.onclick=()=>{
+    const r=S.recipes.find(x=>x.id===b.dataset.rd);
+    if(r&&confirm('حذف وصفة «'+r.name+'»؟')){S.recipes=S.recipes.filter(x=>x.id!==r.id);save();renderRec();toast('تم الحذف')}
+  });
+}
+function openRecipe(id){
+  const ex=id?S.recipes.find(r=>r.id===id):null;
+  R=ex?{id:ex.id,name:ex.name,ingredients:JSON.parse(JSON.stringify(ex.ingredients||[])),servings:ex.servings,unit:ex.unit||'حصة',cooked:ex.cooked>0?ex.cooked:'',fav:!!ex.fav}
+      :{id:null,name:'',ingredients:[],servings:'',unit:'حصة',cooked:'',fav:false};
+  const md=openModal('<div id="rb"></div>');
+  /* نمنع الإغلاق بالضغط خارج النافذة حتى لا تضيع الوصفة بالخطأ */
+  const ov=md.parentElement;ov.replaceWith(ov.cloneNode(true));
+  drawBuilder();
+}
+function syncR(){
+  if(!$('#rN'))return;
+  R.name=$('#rN').value;R.servings=$('#rS').value;R.unit=$('#rU').value;R.cooked=$('#rC').value;
+}
+function recSummary(){
+  const t=recipeTotals(R),n=num(R.servings),cw=num(R.cooked),u=(R.unit||'').trim()||'حصة';
+  let s='الوصفة كاملة: '+fmt(t.k)+' سعرة · ب '+fmt(t.p,1)+' · ك '+fmt(t.c,1)+' · د '+fmt(t.f,1);
+  if(n>0){const p=mul(t,1/n);s+='\nلكل '+u+': '+fmt(p.k)+' سعرة · ب '+fmt(p.p,1)+' · ك '+fmt(p.c,1)+' · د '+fmt(p.f,1)}
+  if(cw>0){const p=mul(t,100/cw);s+='\nلكل 100 جم بعد الطبخ: '+fmt(p.k)+' سعرة'}
+  return s;
+}
+function drawBuilder(){
+  const box=$('#rb');
+  box.innerHTML=`<h3>${R.id?'تعديل وصفة':'وصفة جديدة'} <button class="icon-btn" id="rbX" aria-label="إغلاق">✕</button></h3>
+    <label>اسم الوصفة</label><input id="rN" value="${esc(R.name)}" placeholder="مثال: منتو دجاج">
+    <label>المكونات (الوزن نيئًا بالجرام)</label>
+    <div>${R.ingredients.length?R.ingredients.map((i,idx)=>`<div class="list-item"><div class="nm">${esc(i.name)}<small>${i.grams>0?fmt(i.grams,1)+' جم · ':''}${fmt(i.k)} سعرة · ب ${fmt(i.p,1)} · ك ${fmt(i.c,1)} · د ${fmt(i.f,1)}</small></div><button class="icon-btn" data-ri="${idx}" aria-label="حذف المكوّن">✕</button></div>`).join(''):'<div class="empty" style="padding:12px">لم تُضف مكونات بعد</div>'}</div>
+    <button class="add-btn" id="rAdd">+ إضافة مكوّن</button>
+    <div class="row">
+      <div><label>عدد الحصص / الحبات الناتجة</label><input id="rS" inputmode="decimal" value="${esc(R.servings)}" placeholder="مثال: 12"></div>
+      <div><label>اسم الوحدة</label><input id="rU" list="rUl" value="${esc(R.unit)}"><datalist id="rUl"><option value="حصة"><option value="حبة"><option value="قطعة"><option value="شريحة"></datalist></div>
+    </div>
+    <label>الوزن الكلي بعد الطبخ بالجرام (اختياري)</label>
+    <input id="rC" inputmode="decimal" value="${esc(R.cooked)}" placeholder="مثال: 1500">
+    <div class="preview" id="rP" style="white-space:pre-line"></div>
+    <div class="row" style="margin-top:12px"><button class="btn block" id="rSave">حفظ الوصفة</button><button class="btn ghost block" id="rCancel">إلغاء</button></div>`;
+  $('#rbX').onclick=closeModal;
+  $('#rCancel').onclick=closeModal;
+  $('#rAdd').onclick=()=>{syncR();drawIngPicker()};
+  $$('[data-ri]',box).forEach(b=>b.onclick=()=>{syncR();R.ingredients.splice(+b.dataset.ri,1);drawBuilder()});
+  ['#rS','#rU','#rC'].forEach(i=>{$(i).oninput=()=>{syncR();$('#rP').textContent=recSummary()}});
+  $('#rP').textContent=recSummary();
+  $('#rSave').onclick=saveRecipe;
+}
+function saveRecipe(){
+  syncR();
+  const name=R.name.trim(),n=num(R.servings),cw=String(R.cooked).trim()===''?0:num(R.cooked);
+  if(!name){toast('اكتبي اسم الوصفة');return}
+  if(!R.ingredients.length){toast('أضيفي مكوّنًا واحدًا على الأقل');return}
+  if(!(n>0)){toast('أدخلي عدد الحصص أو الحبات الناتجة');return}
+  if(isNaN(cw)||cw<0){toast('الوزن بعد الطبخ غير صحيح');return}
+  const rec={id:R.id||uid(),name,ingredients:R.ingredients,servings:n,unit:(R.unit||'').trim()||'حصة',cooked:cw,fav:!!R.fav};
+  const i=S.recipes.findIndex(x=>x.id===rec.id);
+  if(i>=0)S.recipes[i]=rec;else S.recipes.push(rec);
+  save();closeModal();renderRec();toast('تم حفظ الوصفة ✓');
+}
+
+/* ---------- اختيار مكوّن للوصفة ---------- */
+function drawIngPicker(){
+  const box=$('#rb');
+  box.innerHTML=`<h3>إضافة مكوّن <button class="chip" id="ipX">رجوع</button></h3>
+    <div class="tabs"><button class="on" data-t="s">من المكتبة</button><button data-t="m">إدخال يدوي</button></div><div id="ipB"></div>`;
+  $('#ipX').onclick=drawBuilder;
+  const tabs=$$('.tabs button',box);
+  const go=t=>{tabs.forEach(b=>b.classList.toggle('on',b.dataset.t===t));t==='s'?ipSearch():ipManual()};
+  tabs.forEach(b=>b.onclick=()=>go(b.dataset.t));
+  go('s');
+}
+function ipSearch(){
+  const b=$('#ipB');
+  b.innerHTML='<input id="ipQ" placeholder="ابحثي في المكتبة..." autocomplete="off"><div class="res" id="ipR"></div>';
+  const q=$('#ipQ'),r=$('#ipR');let items=[];
+  const draw=()=>{
+    const n=norm(q.value);
+    items=S.foods.filter(f=>!n||norm(f.name).includes(n)).sort(byFav).slice(0,60);
+    r.innerHTML=items.length?items.map((f,i)=>`<div class="list-item" data-i="${i}"><div class="nm">${f.fav?'⭐ ':''}${esc(f.name)}<small>لكل 100 جم: ${fmt(f.kcal)} سعرة</small></div><span class="muted">‹</span></div>`).join(''):'<div class="empty">لا توجد نتائج. جرّبي الإدخال اليدوي.</div>';
+    $$('[data-i]',r).forEach(el=>el.onclick=()=>ipAmount(items[+el.dataset.i]));
+  };
+  q.oninput=draw;draw();
+  setTimeout(()=>q.focus(),60);
+}
+function ipAmount(food){
+  const b=$('#ipB');
+  b.innerHTML=`<div style="margin-top:10px"><b>${esc(food.name)}</b></div>
+    <label>الوزن بالجرام (نيء)</label><input id="ipG" inputmode="decimal" value="100">
+    <div class="preview" id="ipP"></div>
+    <div class="row" style="margin-top:12px"><button class="btn block" id="ipOk">إضافة للوصفة</button><button class="btn ghost block" id="ipBk">رجوع</button></div>`;
+  const g=$('#ipG'),pv=$('#ipP');
+  const upd=()=>{const x=num(g.value);pv.textContent=x>0?preview(foodPer(food),x):'—'};
+  g.oninput=upd;upd();
+  g.onkeydown=e=>{if(e.key==='Enter')$('#ipOk').click()};
+  $('#ipBk').onclick=ipSearch;
+  $('#ipOk').onclick=()=>{
+    const x=num(g.value);
+    if(!(x>0)){toast('أدخلي وزنًا صحيحًا أكبر من صفر');return}
+    const t=mul(foodPer(food),x);
+    R.ingredients.push({name:food.name,grams:x,k:t.k,p:t.p,c:t.c,f:t.f});
+    drawBuilder();
+  };
+  g.focus();g.select();
+}
+function ipManual(){
+  const b=$('#ipB');
+  b.innerHTML=`<label>اسم المكوّن</label><input id="imN" placeholder="مثال: صلصة جاهزة">
+    <label>الوزن بالجرام (اختياري)</label><input id="imG" inputmode="decimal" placeholder="0">
+    <div class="hint">القيم التالية لإجمالي الكمية المضافة (وليست لكل 100 جم).</div>
+    <div class="row"><div><label>السعرات</label><input id="imK" inputmode="decimal" placeholder="0"></div><div><label>بروتين (جم)</label><input id="imP" inputmode="decimal" placeholder="0"></div></div>
+    <div class="row"><div><label>كارب (جم)</label><input id="imC" inputmode="decimal" placeholder="0"></div><div><label>دهون (جم)</label><input id="imF" inputmode="decimal" placeholder="0"></div></div>
+    <button class="btn block" id="imOk" style="margin-top:12px">إضافة للوصفة</button>`;
+  $('#imOk').onclick=()=>{
+    const name=$('#imN').value.trim();
+    if(!name){toast('اكتبي اسم المكوّن');return}
+    const v=i=>{const r=$(i).value.trim();return r===''?0:num(r)};
+    let g=v('#imG'),k=v('#imK'),p=v('#imP'),c=v('#imC'),f=v('#imF');
+    if([g,k,p,c,f].some(x=>isNaN(x)||x<0)){toast('الأرقام يجب أن تكون صحيحة وغير سالبة');return}
+    if($('#imK').value.trim()==='')k=p*4+c*4+f*9;
+    if(k<=0&&p+c+f<=0){toast('أدخلي السعرات أو الماكروز');return}
+    R.ingredients.push({name,grams:g,k,p,c,f});
+    drawBuilder();
+  };
+  setTimeout(()=>$('#imN').focus(),60);
+}
+
+/* ---------- ربط الأزرار والشاشات ---------- */
+$('#addFoodBtn').onclick=()=>openFoodForm();
+$('#newRecipeBtn').onclick=()=>openRecipe();
+views.lib=renderLib;
+views.rec=renderRec;
