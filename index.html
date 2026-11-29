@@ -207,6 +207,7 @@ details.hint summary{cursor:pointer}
     <!-- ========== الإعدادات ========== -->
     <section id="view-set" class="view">
       <div class="sec-title"><span>⚙️ الإعدادات</span></div>
+      <div class="card" id="acctBox"></div>
       <div id="setBody"></div>
     </section>
   </main>
@@ -291,7 +292,7 @@ function load(){
   return sanitize(d);
 }
 let S=load();
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('تعذّر الحفظ في المتصفح')}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('تعذّر الحفظ في المتصفح')}if(typeof cloudSchedule==='function')cloudSchedule()}
 
 /* حالة الواجهة (لا تُحفظ) */
 const U={date:iso(new Date()),open:{breakfast:true,lunch:true,dinner:true,snack:true},view:'day'};
@@ -852,14 +853,14 @@ function renderSet(){
       <button class="btn danger block" id="bkReset" style="margin-top:10px">مسح كل البيانات</button>
     </div>`;
   drawGoals();
-  $('#bkInfo').textContent=S.foods.length+' طعام في المكتبة · '+S.recipes.length+' وصفة · '+Object.keys(S.log).length+' يوم مسجّل · '+S.fast.history.length+' صيام';
+  drawAccount();$('#bkInfo').textContent=S.foods.length+' طعام في المكتبة · '+S.recipes.length+' وصفة · '+Object.keys(S.log).length+' يوم مسجّل · '+S.fast.history.length+' صيام';
   $('#bkExp').onclick=exportData;
   $('#bkImp').onclick=()=>$('#bkFile').click();
   $('#bkFile').onchange=e=>{const f=e.target.files[0];if(f)importData(f);e.target.value=''};
   $('#bkReset').onclick=()=>{
     if(!confirm('سيتم حذف كل البيانات نهائيًا. هل أنتِ متأكدة؟'))return;
     if(!confirm('تأكيد أخير: هل صدّرتِ نسخة احتياطية؟ لا يمكن التراجع.'))return;
-    try{localStorage.removeItem(KEY)}catch(e){}
+    try{localStorage.removeItem(KEY);Object.keys(localStorage).filter(k=>k.startsWith('calorieTracker.sync')).forEach(k=>localStorage.removeItem(k))}catch(e){}
     location.reload();
   };
 }
@@ -1312,6 +1313,131 @@ function injectBody(){
   nav.insertBefore(btn,nav.lastElementChild);
 }
 
+/* ================= الحساب والمزامنة (Firebase) ================= */
+const SYNC_KEY='calorieTracker.sync';
+const CL={busy:false,paused:false,timer:null,state:'idle',err:'',at:0};
+function h53(s){let h1=0xdeadbeef,h2=0x41c6ce57;for(let i=0,c;i<s.length;i++){c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);return 4294967296*(2097151&h2)+(h1>>>0)}
+const getSync=uid=>{try{return JSON.parse(localStorage.getItem(SYNC_KEY+':'+uid)||'null')}catch(e){return null}};
+const setSync=(uid,o)=>{try{localStorage.setItem(SYNC_KEY+':'+uid,JSON.stringify(o))}catch(e){}};
+const cloudUser=()=>window.cloud&&window.cloud.user;
+const loginErr=e=>({'auth/popup-closed-by-user':'أُغلقت نافذة الدخول','auth/cancelled-popup-request':'أُلغي الطلب','auth/unauthorized-domain':'هذا الدومين غير مصرّح به في Firebase (Authorized domains)','auth/network-request-failed':'تعذّر الاتصال بالإنترنت','auth/operation-not-allowed':'تسجيل الدخول بـ Google غير مفعّل في Firebase'}[e&&e.code]||('تعذّر تسجيل الدخول'+(e&&e.code?' ('+e.code+')':'')));
+function setStatus(s,e){CL.state=s;CL.err=e?String(e.code||e.message||e):'';if(s==='ok')CL.at=Date.now();drawAccount()}
+
+/* رفع نسخة هذا الجهاز إلى الحساب */
+async function uploadNow(){
+  const u=cloudUser(),json=JSON.stringify(S);
+  const at=await window.cloud.write(json);
+  setSync(u.uid,{at,hash:h53(json)});
+}
+function cloudSchedule(){clearTimeout(CL.timer);CL.timer=setTimeout(cloudPush,2000)}
+
+/* رفع تلقائي بعد كل تعديل (فقط إذا كان الحساب مرتبطًا بهذا الجهاز) */
+async function cloudPush(){
+  const u=cloudUser();
+  if(!u||CL.busy||CL.paused)return;
+  const m=getSync(u.uid);
+  if(!m||h53(JSON.stringify(S))===m.hash)return;
+  CL.busy=true;setStatus('syncing');
+  let ok=false;
+  try{
+    const c=await window.cloud.read();
+    if(c&&c.updatedAt!==m.at)resolveConflict(c,false);
+    else{await uploadNow();setStatus('ok');ok=true}
+  }catch(e){setStatus('err',e)}
+  CL.busy=false;
+  const m2=getSync(u.uid);
+  if(ok&&m2&&h53(JSON.stringify(S))!==m2.hash)cloudSchedule();
+}
+
+/* استبدال بيانات الجهاز ببيانات الحساب (مع نسخة أمان محلية) */
+function applyCloud(c){
+  const u=cloudUser();
+  try{localStorage.setItem(KEY+'.prev',JSON.stringify(S))}catch(e){}
+  const j=JSON.parse(c.json);
+  S=sanitize(j);fixup();fastInit(j.fast||{});bodyInit(j.body===undefined?null:j.body);
+  CL.paused=false;
+  save();
+  setSync(u.uid,{at:c.updatedAt,hash:h53(JSON.stringify(S))});
+  renderAll();setStatus('ok');toast('تم تحميل بياناتك من الحساب ✓');
+}
+function resolveConflict(c,first){
+  CL.paused=true;setStatus('paused');
+  const when=new Date(c.updatedAt).toLocaleString('ar-u-nu-latn',{dateStyle:'medium',timeStyle:'short'});
+  const md=openModal(`<h3>بيانات محفوظة في حسابك <button class="icon-btn" data-close aria-label="إغلاق">✕</button></h3>
+    <div class="hint" style="font-size:.9rem">${first?'وجدنا نسخة محفوظة في حسابك':'تغيّرت بيانات حسابك من جهاز آخر'} (آخر تحديث: ${when}). ماذا تريدين أن تفعلي؟</div>
+    <div style="display:grid;gap:8px;margin-top:14px">
+      <button class="btn" id="cvCloud">استخدام بيانات الحساب (تستبدل بيانات هذا الجهاز)</button>
+      <button class="btn ghost" id="cvLocal">رفع بيانات هذا الجهاز (تستبدل بيانات الحساب)</button>
+      <button class="btn ghost" data-close>لاحقًا</button>
+    </div>`);
+  $('#cvCloud',md).onclick=()=>{
+    if(!confirm('سيتم استبدال بيانات هذا الجهاز ببيانات حسابك. متابعة؟'))return;
+    try{applyCloud(c)}catch(e){toast('تعذّرت قراءة بيانات الحساب')}
+    closeModal();
+  };
+  $('#cvLocal',md).onclick=async()=>{
+    if(!confirm('سيتم استبدال بيانات حسابك ببيانات هذا الجهاز. متابعة؟'))return;
+    closeModal();CL.busy=true;setStatus('syncing');
+    try{await uploadNow();CL.paused=false;setStatus('ok');toast('تم رفع بيانات هذا الجهاز ☁️')}
+    catch(e){setStatus('err',e)}
+    CL.busy=false;
+  };
+}
+
+/* مزامنة كاملة: عند الدخول، وعند الرجوع للصفحة، وزر «مزامنة الآن» */
+async function cloudSync(){
+  const u=cloudUser();
+  if(!u||CL.busy)return;
+  CL.busy=true;setStatus('syncing');
+  try{
+    const c=await window.cloud.read(),m=getSync(u.uid),json=JSON.stringify(S);
+    const dirty=!m||h53(json)!==m.hash;
+    if(!c){await uploadNow();setStatus('ok');toast('تم رفع بياناتك إلى حسابك ☁️')}
+    else if(m&&m.at===c.updatedAt){if(dirty)await uploadNow();setStatus('ok')}
+    else if(m&&!dirty)applyCloud(c);
+    else resolveConflict(c,!m);
+  }catch(e){setStatus('err',e)}
+  CL.busy=false;
+  if(!CL.paused)cloudSchedule();
+}
+
+/* بطاقة الحساب في الإعدادات */
+function drawAccount(){
+  const box=$('#acctBox');if(!box)return;
+  const head='<b>☁️ الحساب والمزامنة</b>';
+  if(location.protocol==='file:'){
+    box.innerHTML=head+'<div class="hint">تسجيل الدخول لا يعمل عند فتح الملف مباشرة من الجهاز. افتحي التطبيق من رابطه على الإنترنت (GitHub Pages) أو من http://localhost:8000</div>';
+    return;
+  }
+  if(!window.cloud){
+    box.innerHTML=head+'<div class="hint">'+(window.cloudErr?'تعذّر تحميل خدمة الحساب. تأكدي من اتصال الإنترنت ثم حدّثي الصفحة.':'جارٍ تحميل خدمة الحساب...')+'</div>';
+    return;
+  }
+  const u=cloudUser();
+  if(!u){
+    box.innerHTML=head+'<div class="hint">سجّلي الدخول بحساب Google لحفظ بياناتك والدخول إليها من أي جهاز.</div><button class="btn block" id="cIn" style="margin-top:10px">تسجيل الدخول بحساب Google</button>';
+    $('#cIn').onclick=async()=>{try{await window.cloud.login()}catch(e){toast(loginErr(e))}};
+    return;
+  }
+  const st={
+    syncing:'⏳ جارٍ المزامنة...',
+    ok:'✅ تمت المزامنة'+(CL.at?' · '+tFmt(CL.at):''),
+    paused:'⏸️ المزامنة متوقفة حتى تختاري ما تريدين. اضغطي «مزامنة الآن».',
+    err:'⚠️ تعذّرت المزامنة'+(CL.err?' ('+esc(CL.err)+')':'')+'. تأكدي من الاتصال ومن قواعد قاعدة البيانات.'
+  }[CL.state]||'';
+  box.innerHTML=head+`<div style="display:flex;align-items:center;gap:10px;margin-top:10px">${u.photoURL?'<img src="'+esc(u.photoURL)+'" alt="" referrerpolicy="no-referrer" style="width:40px;height:40px;border-radius:50%">':''}<div><div style="font-weight:700">${esc(u.displayName||'')}</div><div class="hint" style="margin:0">${esc(u.email||'')}</div></div></div>
+    <div class="hint">${st}</div>
+    <div class="row" style="margin-top:10px"><button class="btn" id="cSync">مزامنة الآن</button><button class="btn ghost" id="cOut">تسجيل الخروج</button></div>
+    <div class="hint">يُحفظ كل تعديل تلقائيًا في حسابك. وبيانات هذا الجهاز تبقى عليه بعد تسجيل الخروج.</div>`;
+  $('#cSync').onclick=()=>{CL.paused=false;cloudSync()};
+  $('#cOut').onclick=async()=>{await window.cloud.logout();CL.state='idle';toast('تم تسجيل الخروج')};
+}
+window.onCloudAuth=u=>{drawAccount();if(u)cloudSync()};
+window.addEventListener('online',cloudSchedule);
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&cloudUser()&&!CL.busy&&!CL.paused&&!$('#modalRoot').innerHTML)cloudSync();
+});
+
 /* ================= تشغيل التطبيق ================= */
 function init(){
   injectFast();
@@ -1328,6 +1454,79 @@ function init(){
   show('day');
 }
 init();
+</script>
+<script type="module">
+/* Firebase (تسجيل الدخول بـ Google + Firestore) */
+try{
+  const B='https://www.gstatic.com/firebasejs/10.12.2/';
+  const [{initializeApp},A,D]=await Promise.all([
+    import(B+'firebase-app.js'),import(B+'firebase-auth.js'),import(B+'firebase-firestore.js')
+  ]);
+  const app=initializeApp({
+    apiKey:"AIzaSyC0vAQ638StPnJOAk-fKGu1TXoE4RCY9Oc",
+    authDomain:"projects-338af.firebaseapp.com",
+    databaseURL:"https://projects-338af-default-rtdb.firebaseio.com",
+    projectId:"projects-338af",
+    storageBucket:"projects-338af.firebasestorage.app",
+    messagingSenderId:"322033143003",
+    appId:"1:322033143003:web:833e3d127c69fb0e98d0fe"
+  });
+  const auth=A.getAuth(app),db=D.getFirestore(app);
+  auth.languageCode='ar';
+  const COL='calorie_tracker_users',CH=300000;   /* حجم القطعة بالحروف (أقل بكثير من حد 1 ميجابايت) */
+  const uid=()=>auth.currentUser.uid;
+  const mref=()=>D.doc(db,COL,uid());
+  const cref=()=>D.collection(db,COL,uid(),'chunks');
+  /* تقسيم النص إلى قطع دون كسر الرموز التعبيرية */
+  const split=s=>{
+    const out=[];let p=0;
+    do{
+      let e=Math.min(p+CH,s.length);
+      if(e<s.length){const c=s.charCodeAt(e-1);if(c>=0xD800&&c<=0xDBFF)e--}
+      out.push(s.slice(p,e));p=e;
+    }while(p<s.length);
+    return out;
+  };
+  window.cloud={
+    user:null,
+    async login(){
+      const p=new A.GoogleAuthProvider();
+      p.setCustomParameters({prompt:'select_account'});
+      try{await A.signInWithPopup(auth,p)}
+      catch(e){
+        if(e.code==='auth/popup-blocked'||e.code==='auth/operation-not-supported-in-this-environment'){await A.signInWithRedirect(auth,p);return}
+        throw e;
+      }
+    },
+    logout(){return A.signOut(auth)},
+    async read(){
+      const ms=await D.getDoc(mref());
+      if(!ms.exists())return null;
+      const m=ms.data();
+      const qs=await D.getDocs(cref());
+      const parts=[];
+      qs.forEach(d=>{const x=d.data();if(x.updatedAt===m.updatedAt)parts[x.i]=x.data});
+      if(parts.length!==m.chunks||parts.some(p=>typeof p!=='string'))throw new Error('incomplete-data');
+      return{json:parts.join(''),updatedAt:m.updatedAt};
+    },
+    async write(json){
+      const at=Date.now(),parts=split(json);
+      const old=await D.getDocs(cref());
+      const b=D.writeBatch(db);
+      parts.forEach((data,i)=>b.set(D.doc(db,COL,uid(),'chunks',String(i)),{i,data,updatedAt:at}));
+      old.forEach(d=>{if(+d.id>=parts.length)b.delete(d.ref)});
+      b.set(mref(),{updatedAt:at,chunks:parts.length});
+      await b.commit();
+      return at;
+    }
+  };
+  A.getRedirectResult(auth).catch(()=>{});
+  A.onAuthStateChanged(auth,u=>{window.cloud.user=u;if(window.onCloudAuth)window.onCloudAuth(u)});
+}catch(e){
+  console.error('Firebase load failed',e);
+  window.cloudErr=String(e);
+  if(window.onCloudAuth)window.onCloudAuth(null);
+}
 </script>
 </body>
 </html>
