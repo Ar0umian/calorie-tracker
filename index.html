@@ -184,6 +184,7 @@ label{font-size:.82rem;color:var(--muted);font-weight:700;display:block;margin:1
           <div><button class="icon-btn" id="waterMinus" aria-label="إنقاص">−</button><button class="icon-btn" id="waterPlus" aria-label="زيادة">＋</button></div>
         </div>
         <div class="cups" id="cups"></div>
+        <div class="favs" id="cupSizes" style="padding-bottom:0"></div>
       </div>
     </section>
 
@@ -467,9 +468,9 @@ function renderDay(){
   $$('#meals [data-del]').forEach(b=>b.onclick=()=>{const[m,id]=b.dataset.del.split('|');delEntry(m,id)});
 
   /* الماء */
-  const goalW=+g.water||8,w=day.water||0;
-  $('#waterTxt').textContent=w+' / '+goalW+' أكواب ('+fmt(w*0.25,2)+' لتر)';
-  $('#cups').innerHTML=Array.from({length:Math.max(goalW,w)},(_,i)=>`<div class="cup ${i<w?'on':''}"></div>`).join('');
+  renderWater(day);
+  
+  
 }
 
 /* ========== نافذة التعديل ========== */
@@ -603,8 +604,8 @@ function bindStatic(){
   $('#todayBtn').onclick=()=>{U.date=iso(new Date());renderDay()};
   $('#dateInput').onchange=e=>{if(e.target.value){U.date=e.target.value;renderDay()}};
   $('#btnCopyY').onclick=copyYesterday;
-  $('#waterPlus').onclick=()=>{const d=ensureDay(U.date);d.water=Math.min((d.water||0)+1,30);save();renderDay()};
-  $('#waterMinus').onclick=()=>{const d=ensureDay(U.date);d.water=Math.max((d.water||0)-1,0);save();renderDay()};
+  $('#waterPlus').onclick=()=>{const d=ensureDay(U.date);d.ml=Math.min(dayMl(d)+cupMl(),20000);save();renderDay()};
+  $('#waterMinus').onclick=()=>{const d=ensureDay(U.date);d.ml=Math.max(dayMl(d)-cupMl(),0);save();renderDay()};
   $$('.nav-b button').forEach(b=>b.onclick=()=>show(b.dataset.v));
 }
 
@@ -834,7 +835,7 @@ function fastInit(raw){
 /* ================= الإعدادات ================= */
 let GD=null;   /* مسودة الأهداف */
 function renderSet(){
-  GD={...S.goals};
+  GD={...S.goals,waterMl:goalMl(),cup:cupMl()};
   $('#setBody').innerHTML=`<div class="card" id="goalBox"></div>
     <div class="card"><b>💾 النسخ الاحتياطي</b>
       <div class="hint" id="bkInfo"></div>
@@ -860,7 +861,7 @@ function renderSet(){
 }
 function readGoals(){
   const n=(id,d)=>{const x=num($(id).value);return isNaN(x)?d:x};
-  GD.kcal=n('#sK',GD.kcal);GD.water=n('#sW',GD.water);
+  GD.kcal=n('#sK',GD.kcal);GD.waterMl=n('#sW',GD.waterMl);GD.cup=n('#sCup',GD.cup);
   if(GD.mode==='g'){GD.p=n('#sP',GD.p);GD.c=n('#sC',GD.c);GD.f=n('#sF',GD.f)}
   else{GD.pp=n('#sP',GD.pp);GD.pc=n('#sC',GD.pc);GD.pf=n('#sF',GD.pf)}
 }
@@ -887,9 +888,9 @@ function drawGoals(){
       <div><label>دهون ${pg?'(جم)':'(%)'}</label><input id="sF" inputmode="decimal" value="${r2(pg?GD.f:GD.pf)}"></div>
     </div>
     <div class="hint" id="sHint"></div>
-    <label>هدف الماء (عدد الأكواب، الكوب 250 مل)</label><input id="sW" inputmode="decimal" value="${r2(GD.water)}">
+    <div class="row"><div><label>هدف الماء اليومي (مل)</label><input id="sW" inputmode="decimal" value="${r2(GD.waterMl)}"></div><div><label>حجم الكوب (مل)</label><input id="sCup" inputmode="decimal" value="${r2(GD.cup)}"></div></div>
     <button class="btn block" id="sSave" style="margin-top:12px">حفظ الأهداف</button>`;
-  ['#sK','#sP','#sC','#sF','#sW'].forEach(i=>{$(i).oninput=goalHint});
+  ['#sK','#sP','#sC','#sF','#sW','#sCup'].forEach(i=>{$(i).oninput=goalHint});
   goalHint();
   $$('#goalBox [data-mode]').forEach(b=>b.onclick=()=>{
     readGoals();
@@ -903,14 +904,14 @@ function drawGoals(){
     GD.mode=to;drawGoals();
   });
   $('#sSave').onclick=()=>{
-    const raw=['#sK','#sP','#sC','#sF','#sW'].map(i=>num($(i).value));
+    const raw=['#sK','#sP','#sC','#sF','#sW','#sCup'].map(i=>num($(i).value));
     if(raw.some(x=>isNaN(x)||x<0)){toast('الأرقام يجب أن تكون صحيحة وغير سالبة');return}
     readGoals();
     if(!(GD.kcal>0&&GD.kcal<=10000)){toast('أدخلي سعرات يومية صحيحة (أكبر من صفر)');return}
     if(GD.mode==='pct'&&Math.abs(GD.pp+GD.pc+GD.pf-100)>1){toast('مجموع النسب يجب أن يساوي 100%');return}
-    const w=Math.round(GD.water);
-    if(!(w>=1&&w<=30)){toast('هدف الماء بين 1 و30 كوبًا');return}
-    S.goals={...S.goals,...GD,water:w};
+    const w=Math.round(GD.waterMl),cp=Math.round(GD.cup);
+    if(!(w>=500&&w<=10000)){toast('هدف الماء بين 500 و10000 مل');return}if(!(cp>=50&&cp<=2000)){toast('حجم الكوب بين 50 و2000 مل');return}
+    S.goals={...S.goals,...GD,waterMl:w,cup:cp};
     save();toast('تم حفظ الأهداف ✓');
   };
 }
@@ -1081,6 +1082,34 @@ function injectFast(){
   btn.dataset.v='fast';btn.innerHTML='<span>⏱️</span>الصيام';
   const nav=$('.nav-b .in');
   nav.insertBefore(btn,nav.lastElementChild);
+}
+
+/* ---------- الماء بالمل وحجم الكوب ---------- */
+const cupMl=()=>{const c=+S.goals.cup;return c>0?c:250};
+const goalMl=()=>{const g=+S.goals.waterMl;return g>0?g:(+S.goals.water||8)*250};
+const dayMl=day=>day.ml!=null?day.ml:(day.water||0)*250;
+function renderWater(day){
+  const ml=dayMl(day),goal=goalMl(),cup=cupMl();
+  $('#waterTxt').textContent=fmt(ml)+' / '+fmt(goal)+' مل ('+fmt(ml/goal*100)+'%)';
+  $('#cups').innerHTML='<div class="bar" style="height:10px;width:100%"><i style="width:'+Math.min(ml/goal*100,100)+'%;background:#4aa3ff"></i></div>';
+  const sizes=[...new Set([250,330,500,cup])].sort((a,b)=>a-b);
+  const on='background:var(--pri-soft);border-color:var(--pri);color:var(--pri);font-weight:800';
+  $('#cupSizes').innerHTML='<span class="hint" style="align-self:center;margin:0">حجم الكوب (لكل ضغطة ＋):</span>'+sizes.map(s=>`<button class="fav" data-cup="${s}" style="${s===cup?on:''}">${s} مل</button>`).join('')+'<button class="fav" data-cup="custom">مخصص</button>';
+  $$('#cupSizes [data-cup]').forEach(b=>b.onclick=()=>{
+    if(b.dataset.cup==='custom'){openCupSize();return}
+    S.goals.cup=+b.dataset.cup;save();renderWater(getDay(U.date));
+  });
+}
+function openCupSize(){
+  const md=openModal(`<h3>حجم الكوب <button class="icon-btn" data-close aria-label="إغلاق">✕</button></h3>
+    <label>الحجم بالمل</label><input id="cpV" inputmode="decimal" value="${cupMl()}">
+    <div class="row" style="margin-top:12px"><button class="btn block" id="cpOk">حفظ</button><button class="btn ghost block" data-close>إلغاء</button></div>`);
+  $('#cpOk',md).onclick=()=>{
+    const v=num($('#cpV',md).value);
+    if(!(v>=50&&v<=2000)){toast('الحجم بين 50 و2000 مل');return}
+    S.goals.cup=Math.round(v);save();closeModal();renderWater(getDay(U.date));
+  };
+  setTimeout(()=>$('#cpV',md).focus(),60);
 }
 
 /* ================= تشغيل التطبيق ================= */
