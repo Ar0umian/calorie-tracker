@@ -132,6 +132,10 @@ label{font-size:.82rem;color:var(--muted);font-weight:700;display:block;margin:1
   .modal{max-width:560px}
   .res{max-height:320px}
 }
+
+/* BODY-TAB */
+details.hint summary{cursor:pointer}
+@media (min-width:1000px){#view-body.active{max-width:860px;margin:0 auto}}
 </style>
 </head>
 <body>
@@ -935,7 +939,7 @@ function importData(file){
       if(j&&j.data&&typeof j.data==='object')j=j.data;
       if(!j||typeof j!=='object'||!['foods','recipes','log','goals','fast'].some(k=>k in j))throw new Error('bad');
       if(!confirm('سيتم استبدال كل بياناتك الحالية بمحتوى الملف. هل تريدين المتابعة؟'))return;
-      S=sanitize(j);fixup();fastInit(j.fast||{});
+      S=sanitize(j);fixup();fastInit(j.fast||{});bodyInit(j.body===undefined?null:j.body);
       save();renderAll();toast('تم الاستيراد ✓');
     }catch(e){toast('الملف غير صالح')}
   };
@@ -1112,11 +1116,210 @@ function openCupSize(){
   setTimeout(()=>$('#cpV',md).focus(),60);
 }
 
+/* ================= بيانات الجسم ================= */
+const BROWS=[
+  {k:'weight',n:'الوزن',u:'كجم',d:1,est:1},
+  {k:'bmi',n:'مؤشر كتلة الجسم (BMI)',u:'',d:1,est:1},
+  {k:'fatPct',n:'نسبة الدهون',u:'%',d:1,est:1,sub:'fatKg'},
+  {k:'skelPct',n:'نسبة العضلات الهيكلية',u:'%',d:1,est:1,sub:'skelKg'},
+  {k:'musclePct',n:'نسبة العضلات',u:'%',d:1,est:1,sub:'muscleKg'},
+  {k:'vfat',n:'الدهون الحشوية',u:'',d:1},
+  {k:'waterPct',n:'نسبة الماء',u:'%',d:1,est:1,sub:'waterKg'},
+  {k:'bmr',n:'معدل الأيض الأساسي',u:'سعرة/يوم',d:0},
+  {k:'proteinPct',n:'نسبة البروتين',u:'%',d:1},
+  {k:'bodyAge',n:'عمر الجسم',u:'سنة',d:0}
+];
+const BF=[['weight','الوزن (كجم)'],['fatPct','نسبة الدهون %'],['skelPct','العضلات الهيكلية %'],['musclePct','نسبة العضلات %'],['waterPct','نسبة الماء %'],['proteinPct','نسبة البروتين %'],['vfat','الدهون الحشوية'],['bmr','معدل الأيض (سعرة/يوم)'],['bodyAge','عمر الجسم']];
+const LIM={weight:[20,300],fatPct:[1,80],skelPct:[1,80],musclePct:[1,99],waterPct:[1,90],proteinPct:[1,60],vfat:[0.5,60],bmr:[500,6000],bodyAge:[5,120]};
+const ST={low:['منخفض','#4aa3ff'],ok:['سليم','#2e9e5b'],high:['مرتفع','#e8920c']};
+const sgn=n=>(n>=0?'+':'−')+fmt(Math.abs(n),2);
+const dayMlOf=d=>S.log[d]?dayMl(getDay(d)):0;
+const hasFood=d=>!!S.log[d]&&MEALS.some(m=>getDay(d).meals[m.k].length>0);
+function dayTotals(d){const day=getDay(d);let t=ZERO();MEALS.forEach(m=>day.meals[m.k].forEach(e=>{t=add(t,entryTot(e))}));return t}
+
+/* القياس المبدئي من الصورة */
+function bodySeed(){
+  const d=iso(new Date());
+  return{
+    profile:{sex:'f',height:148,age:25,act:1.2},
+    ref:{date:d,weight:54.2,fatKg:18.9,skelKg:20.0,muscleKg:32.7,waterKg:26.3,vfat:5,bmr:1095,proteinPct:11.9,bodyAge:35,hyd:0,
+         a:['weight','fatPct','skelPct','musclePct','waterPct','vfat','bmr','proteinPct','bodyAge']},
+    hist:[{id:uid(),date:d,weight:54.2,fatPct:34.9,waterPct:48.5}]
+  };
+}
+function bodyInit(raw){
+  let b=raw;
+  if(b===undefined){try{b=(JSON.parse(localStorage.getItem(KEY)||'null')||{}).body}catch(e){}}
+  const ok=b&&typeof b==='object'&&b.ref&&b.profile&&b.ref.weight>0&&b.ref.date;
+  S.body=ok?b:bodySeed();
+  const B=S.body,p=B.profile;
+  p.sex=p.sex==='m'?'m':'f';
+  if(!(p.height>0))p.height=148;
+  if(!(p.age>0))p.age=25;
+  if(!(p.act>0))p.act=1.2;
+  if(!Array.isArray(B.ref.a))B.ref.a=[];
+  if(typeof B.ref.hyd!=='number')B.ref.hyd=0;
+  if(!Array.isArray(B.hist))B.hist=[];
+}
+
+/* مؤشر الترطيب: متوسط شرب آخر 3 أيام مقارنة بالهدف (بين -0.5 و+0.5 كجم) */
+function hydIndex(date){
+  const v=[];
+  for(let i=1;i<=3;i++){const ml=dayMlOf(addDays(date,-i));if(ml>0)v.push(ml)}
+  if(!v.length)return 0;
+  const avg=v.reduce((a,b)=>a+b,0)/v.length;
+  return Math.max(-0.5,Math.min(0.5,(avg/goalMl()-1)*0.5));
+}
+/* تقدير حالة الجسم في تاريخ معيّن اعتمادًا على آخر قياس فعلي */
+function bodyEst(asOf){
+  asOf=asOf||iso(new Date());
+  const B=S.body,r=B.ref,p=B.profile;
+  const tdee=r.bmr*p.act;
+  let dE=0,n=0;
+  Object.keys(S.log).filter(d=>d>r.date&&d<asOf&&hasFood(d)).forEach(d=>{dE+=dayTotals(d).k-tdee;n++});
+  const dk=Math.max(-3,Math.min(3,dE/7700));
+  const hyd=hydIndex(asOf)-r.hyd;
+  const fatKg=r.fatKg+dk*0.8,muscleKg=r.muscleKg+dk*0.1;
+  const skelKg=r.muscleKg>0?r.skelKg*muscleKg/r.muscleKg:r.skelKg;
+  const waterKg=r.waterKg+hyd,weight=r.weight+dk+hyd,h=p.height/100;
+  return{weight,fatKg,muscleKg,skelKg,waterKg,bmi:weight/(h*h),
+    fatPct:fatKg/weight*100,musclePct:muscleKg/weight*100,skelPct:skelKg/weight*100,waterPct:waterKg/weight*100,
+    vfat:r.vfat,bmr:r.bmr,proteinPct:r.proteinPct,bodyAge:r.bodyAge,dk,hyd,n,tdee};
+}
+/* الحالة: منخفض / سليم / مرتفع (مدى تقريبي للبالغين 20-39 سنة) */
+function stat(k,e,sex){
+  const f=sex==='f';
+  if(k==='weight'||k==='bmi')return e.bmi<18.5?'low':e.bmi<25?'ok':'high';
+  if(k==='fatPct')return f?(e.fatPct<21?'low':e.fatPct<=33?'ok':'high'):(e.fatPct<8?'low':e.fatPct<=20?'ok':'high');
+  if(k==='waterPct')return f?(e.waterPct<50?'low':e.waterPct<=60?'ok':'high'):(e.waterPct<55?'low':e.waterPct<=65?'ok':'high');
+  if(k==='vfat')return e.vfat<10?'ok':'high';
+  if(k==='proteinPct')return e.proteinPct<16?'low':e.proteinPct<=20?'ok':'high';
+  return null;
+}
+/* تحليل الأكل مقابل الجسم */
+function bodyInsights(e){
+  const out=[],p=S.body.profile,today=iso(new Date());
+  const days=[];
+  for(let i=1;i<=7;i++){const d=addDays(today,-i);if(hasFood(d))days.push(d)}
+  if(days.length){
+    const t=days.map(dayTotals),n=days.length;
+    const aK=t.reduce((a,x)=>a+x.k,0)/n,aP=t.reduce((a,x)=>a+x.p,0)/n;
+    out.push('متوسط أكلك في آخر '+n+' أيام مسجلة: '+fmt(aK)+' سعرة و'+fmt(aP)+' جم بروتين.');
+    if(aK<e.bmr)out.push('⚠️ متوسط سعراتك أقل من معدل الأيض الأساسي ('+fmt(e.bmr)+' سعرة). الأفضل ألا تبقي تحته باستمرار.');
+    else{const df=aK-e.tdee;out.push(df<0?'أقل من احتياجك التقريبي ('+fmt(e.tdee)+' سعرة) بنحو '+fmt(-df)+' سعرة يوميًا.':'أعلى من احتياجك التقريبي ('+fmt(e.tdee)+' سعرة) بنحو '+fmt(df)+' سعرة يوميًا.')}
+    out.push('البروتين ≈ '+fmt(aP/e.weight,1)+' جم لكل كجم من وزنك.'+(stat('proteinPct',e,p.sex)==='low'?' ونسبة البروتين في جسمك منخفضة، فقد يفيدك رفعه تدريجيًا.':''));
+  }else out.push('سجّلي وجباتك عدة أيام ليحلل الموقع أكلك مقابل قياسات جسمك.');
+  const w=[];
+  for(let i=1;i<=3;i++){const ml=dayMlOf(addDays(today,-i));if(ml>0)w.push(ml)}
+  if(w.length){
+    const a=w.reduce((x,y)=>x+y,0)/w.length;
+    out.push('شربتِ في المتوسط '+fmt(a)+' مل في آخر '+w.length+' أيام من هدفك '+fmt(goalMl())+' مل.'+(stat('waterPct',e,p.sex)==='low'?' ونسبة الماء في جسمك منخفضة، فالالتزام بهدف الماء قد يرفعها.':''));
+  }else out.push('سجّلي شرب الماء في شاشة اليوم ليدخل في تقدير نسبة الماء.');
+  return out;
+}
+
+/* ---------- العرض ---------- */
+function renderBody(){
+  const B=S.body,r=B.ref,p=B.profile,e=bodyEst(),el=$('#view-body');
+  const delta=Math.abs(e.dk)>1e-9||Math.abs(e.hyd)>1e-9;
+  const chip=k=>{
+    const s=stat(k,e,p.sex);if(!s)return'';
+    const c=ST[s];
+    return '<span style="font-size:.74rem;font-weight:700;padding:2px 9px;border-radius:999px;background:'+c[1]+'22;color:'+c[1]+'">'+c[0]+'</span>';
+  };
+  const rows=BROWS.map(w=>{
+    const act=(r.a||[]).includes(w.k==='bmi'?'weight':w.k);
+    const badge=w.est?((act&&!delta)?'فعلي':'تقدير'):(act?'فعلي':'آخر قياس');
+    const sub=(w.sub?fmt(e[w.sub],1)+' كجم · ':'')+(w.k==='bodyAge'?'عمرك الفعلي '+p.age+' · ':'');
+    return '<div class="list-item"><div class="nm">'+w.n+'<small>'+sub+badge+'</small></div><div style="text-align:left"><b style="font-size:1.15rem">'+fmt(e[w.k],w.d)+'</b> <span class="muted" style="font-size:.78rem">'+w.u+'</span><div>'+chip(w.k)+'</div></div></div>';
+  }).join('');
+  const note=delta
+    ?'تقدير الموقع منذ قياسك الفعلي ('+r.date+'): الوزن '+sgn(e.dk+e.hyd)+' كجم (السعرات '+sgn(e.dk)+' · الماء '+sgn(e.hyd)+') من '+e.n+' يوم مسجل.'
+    :'هذه قيم قياسك الفعلي بتاريخ '+r.date+'. مع تسجيل وجباتك وشرب الماء سيبدأ الموقع بتقدير التغيّر.';
+  const hist=(B.hist||[]).slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,12);
+  const acts=[[1.2,'خامل (بدون رياضة)'],[1.375,'خفيف (1-3 أيام)'],[1.55,'متوسط (3-5 أيام)'],[1.725,'عالٍ (6-7 أيام)']];
+  el.innerHTML=`
+    <div class="sec-title"><span>🧍 بيانات الجسم</span><button class="chip" id="bdNew">+ قياس فعلي</button></div>
+    <div class="card"><div class="hint" style="margin:0 0 6px">${note}</div>${rows}</div>
+    <div class="sec-title"><span>💡 أكلك مقابل جسمك</span></div>
+    <div class="card">${bodyInsights(e).map(t=>'<div style="padding:7px 0;border-bottom:1px dashed var(--border)">'+t+'</div>').join('')}
+      <details class="hint" style="margin-top:10px"><summary style="cursor:pointer;font-weight:700">كيف يُحسب التقدير؟</summary>
+        <div style="margin-top:6px">• الوزن: الفرق بين سعراتك المسجلة واحتياجك التقريبي (معدل الأيض × النشاط) في الأيام المسجلة بعد قياسك، ÷ 7700 سعرة لكل كجم، بحد أقصى ±3 كجم.<br>• الدهون: 80% من هذا التغيّر، والعضلات 10%.<br>• الماء: يتغير حتى ±0.5 كجم حسب شربك آخر 3 أيام مقارنة بهدفك.<br>• الدهون الحشوية والأيض والبروتين وعمر الجسم لا تُقدَّر، وتبقى كآخر قياس لك.<br>• هذه تقديرات تقريبية وليست قياسًا طبيًا. قياس جهازك أدق دائمًا، فأدخليه من «+ قياس فعلي».</div>
+      </details></div>
+    <div class="sec-title"><span>👤 بياناتك الأساسية</span></div>
+    <div class="card">
+      <div class="row"><div><label>الجنس</label><select id="pfS"><option value="f" ${p.sex==='f'?'selected':''}>أنثى</option><option value="m" ${p.sex==='m'?'selected':''}>ذكر</option></select></div><div><label>الطول (سم)</label><input id="pfH" inputmode="decimal" value="${r2(p.height)}"></div></div>
+      <div class="row"><div><label>العمر الفعلي</label><input id="pfA" inputmode="decimal" value="${r2(p.age)}"></div><div><label>مستوى النشاط</label><select id="pfT">${acts.map(a=>'<option value="'+a[0]+'" '+(+p.act===a[0]?'selected':'')+'>'+a[1]+'</option>').join('')}</select></div></div>
+      <button class="btn block" id="pfOk" style="margin-top:10px">حفظ</button>
+    </div>
+    <div class="sec-title"><span>🗓️ سجل القياسات</span></div>
+    <div class="card">${hist.length?hist.map(h=>'<div class="list-item"><div class="nm">'+h.date+'<small>الوزن '+fmt(h.weight,1)+' كجم · دهون '+fmt(h.fatPct,1)+'% · ماء '+fmt(h.waterPct,1)+'%</small></div><button class="icon-btn" data-bh="'+h.id+'" aria-label="حذف">✕</button></div>').join(''):'<div class="empty">لا توجد قياسات محفوظة</div>'}</div>`;
+  $('#bdNew').onclick=openBodyForm;
+  $('#pfOk').onclick=()=>{
+    const h=num($('#pfH').value),a=num($('#pfA').value),t=+$('#pfT').value;
+    if(!(h>=100&&h<=230)){toast('الطول بين 100 و230 سم');return}
+    if(!(a>=10&&a<=100)){toast('العمر بين 10 و100');return}
+    B.profile={sex:$('#pfS').value==='m'?'m':'f',height:h,age:a,act:t};
+    save();renderBody();toast('تم الحفظ ✓');
+  };
+  $$('[data-bh]',el).forEach(b=>b.onclick=()=>{
+    if(!confirm('حذف هذا القياس من السجل؟'))return;
+    B.hist=B.hist.filter(x=>x.id!==b.dataset.bh);
+    save();renderBody();
+  });
+}
+function openBodyForm(){
+  const e=bodyEst(),today=iso(new Date());
+  const dg=k=>(k==='bmr'||k==='bodyAge')?0:1;
+  const md=openModal(`<h3>تسجيل قياس فعلي <button class="icon-btn" data-close aria-label="إغلاق">✕</button></h3>
+    <div class="hint">اكتبي فقط القيم التي قسْتِ بها فعليًا. وما تتركينه فارغًا يستمر الموقع في تقديره (القيمة الحالية ظاهرة كتلميح).</div>
+    <label>تاريخ القياس</label><input type="date" id="bfD" value="${today}" max="${today}">
+    <div class="row">${BF.map(b=>'<div><label>'+b[1]+'</label><input id="bf_'+b[0]+'" inputmode="decimal" placeholder="'+fmt(e[b[0]],dg(b[0]))+'"></div>').join('')}</div>
+    <div class="row" style="margin-top:12px"><button class="btn block" id="bfOk">حفظ القياس</button><button class="btn ghost block" data-close>إلغاء</button></div>`);
+  $('#bfOk',md).onclick=()=>{
+    const date=$('#bfD',md).value||today;
+    if(date>today){toast('لا يمكن أن يكون التاريخ في المستقبل');return}
+    const vals={};
+    for(const b of BF){
+      const k=b[0],raw=$('#bf_'+k,md).value.trim();
+      if(raw==='')continue;
+      const x=num(raw),lim=LIM[k];
+      if(isNaN(x)||x<lim[0]||x>lim[1]){toast('قيمة غير صحيحة: '+b[1]);return}
+      vals[k]=x;
+    }
+    if(!Object.keys(vals).length){toast('أدخلي قيمة واحدة على الأقل');return}
+    const es=bodyEst(date),W=vals.weight!=null?vals.weight:es.weight;
+    const kg=(k,cur)=>vals[k]!=null?vals[k]*W/100:cur;
+    S.body.ref={date,weight:W,
+      fatKg:kg('fatPct',es.fatKg),skelKg:kg('skelPct',es.skelKg),muscleKg:kg('musclePct',es.muscleKg),waterKg:kg('waterPct',es.waterKg),
+      vfat:vals.vfat!=null?vals.vfat:es.vfat,bmr:vals.bmr!=null?vals.bmr:es.bmr,
+      proteinPct:vals.proteinPct!=null?vals.proteinPct:es.proteinPct,bodyAge:vals.bodyAge!=null?vals.bodyAge:es.bodyAge,
+      hyd:hydIndex(date),a:Object.keys(vals)};
+    const n=bodyEst(date);
+    S.body.hist.push({id:uid(),date,weight:n.weight,fatPct:n.fatPct,waterPct:n.waterPct});
+    save();closeModal();renderBody();toast('تم حفظ القياس ✓');
+  };
+}
+/* يضيف تبويب الجسم وقسمه إلى الصفحة */
+function injectBody(){
+  if($('#view-body'))return;
+  const sec=document.createElement('section');
+  sec.id='view-body';sec.className='view';
+  $('main').appendChild(sec);
+  const btn=document.createElement('button');
+  btn.dataset.v='body';btn.innerHTML='<span>🧍</span>الجسم';
+  const nav=$('.nav-b .in');
+  nav.insertBefore(btn,nav.lastElementChild);
+}
+
 /* ================= تشغيل التطبيق ================= */
 function init(){
   injectFast();
   fixup();
   fastInit();
+  bodyInit();
+  injectBody();
+  views.body=renderBody;
   views.set=renderSet;
   views.fast=renderFast;
   bindStatic();
