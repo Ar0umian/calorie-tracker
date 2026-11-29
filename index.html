@@ -782,3 +782,294 @@ $('#addFoodBtn').onclick=()=>openFoodForm();
 $('#newRecipeBtn').onclick=()=>openRecipe();
 views.lib=renderLib;
 views.rec=renderRec;
+
+/* ================= الجزء 4: الإعدادات والنسخ الاحتياطي والصيام ================= */
+const pad=n=>String(n).padStart(2,'0');
+const r1=n=>Math.round((+n||0)*10)/10;
+
+/* ---------- تنظيف البيانات (بعد التحميل أو الاستيراد) ---------- */
+function fixup(){
+  S.foods=S.foods.filter(f=>f&&typeof f==='object'&&f.name).map(f=>({fav:false,...f,id:f.id||uid()}));
+  S.recipes=S.recipes.filter(r=>r&&typeof r==='object'&&r.name&&Array.isArray(r.ingredients)).map(r=>({...r,id:r.id||uid()}));
+}
+/* الصيام يُحفظ داخل نفس كائن البيانات S.fast */
+function fastInit(raw){
+  let f=raw!==undefined?raw:S.fast;
+  if(f===undefined){try{f=(JSON.parse(localStorage.getItem(KEY)||'null')||{}).fast}catch(e){}}
+  f=f&&typeof f==='object'?f:{};
+  S.fast={protocol:'16:8',goal:16,current:null,history:[],...f};
+  if(!Array.isArray(S.fast.history))S.fast.history=[];
+  S.fast.history=S.fast.history.filter(h=>h&&h.start>0&&h.end>h.start).map(h=>({...h,id:h.id||uid(),goal:h.goal>0?h.goal:16}));
+  if(S.fast.current&&!(S.fast.current.start>0))S.fast.current=null;
+  if(!(S.fast.goal>0))S.fast.goal=16;
+  if(S.fast.current&&!(S.fast.current.goal>0))S.fast.current.goal=S.fast.goal;
+}
+
+/* ================= الإعدادات ================= */
+let GD=null;   /* مسودة الأهداف */
+function renderSet(){
+  GD={...S.goals};
+  $('#setBody').innerHTML=`<div class="card" id="goalBox"></div>
+    <div class="card"><b>💾 النسخ الاحتياطي</b>
+      <div class="hint" id="bkInfo"></div>
+      <div class="row" style="margin-top:10px"><button class="btn" id="bkExp">تصدير JSON</button><button class="btn ghost" id="bkImp">استيراد JSON</button></div>
+      <input type="file" id="bkFile" accept="application/json,.json" hidden>
+      <div class="hint">بياناتك محفوظة في متصفح هذا الجهاز فقط. لنقلها بين الآيفون والماك استخدمي التصدير ثم الاستيراد.</div>
+    </div>
+    <div class="card"><b>⚠️ منطقة الخطر</b>
+      <div class="hint">يحذف كل السجلات والمكتبة والوصفات والأهداف من هذا المتصفح.</div>
+      <button class="btn danger block" id="bkReset" style="margin-top:10px">مسح كل البيانات</button>
+    </div>`;
+  drawGoals();
+  $('#bkInfo').textContent=S.foods.length+' طعام في المكتبة · '+S.recipes.length+' وصفة · '+Object.keys(S.log).length+' يوم مسجّل · '+S.fast.history.length+' صيام';
+  $('#bkExp').onclick=exportData;
+  $('#bkImp').onclick=()=>$('#bkFile').click();
+  $('#bkFile').onchange=e=>{const f=e.target.files[0];if(f)importData(f);e.target.value=''};
+  $('#bkReset').onclick=()=>{
+    if(!confirm('سيتم حذف كل البيانات نهائيًا. هل أنتِ متأكدة؟'))return;
+    if(!confirm('تأكيد أخير: هل صدّرتِ نسخة احتياطية؟ لا يمكن التراجع.'))return;
+    try{localStorage.removeItem(KEY)}catch(e){}
+    location.reload();
+  };
+}
+function readGoals(){
+  const n=(id,d)=>{const x=num($(id).value);return isNaN(x)?d:x};
+  GD.kcal=n('#sK',GD.kcal);GD.water=n('#sW',GD.water);
+  if(GD.mode==='g'){GD.p=n('#sP',GD.p);GD.c=n('#sC',GD.c);GD.f=n('#sF',GD.f)}
+  else{GD.pp=n('#sP',GD.pp);GD.pc=n('#sC',GD.pc);GD.pf=n('#sF',GD.pf)}
+}
+function goalHint(){
+  readGoals();
+  const h=$('#sHint');
+  if(GD.mode==='g'){
+    const s=GD.p*4+GD.c*4+GD.f*9;
+    h.textContent='مجموع سعرات الماكروز: '+fmt(s)+' سعرة'+(GD.kcal>0?' ('+(s>=GD.kcal?'+':'−')+fmt(Math.abs(s-GD.kcal))+' عن الهدف)':'');
+  }else{
+    const s=GD.pp+GD.pc+GD.pf;
+    h.textContent='مجموع النسب: '+fmt(s,1)+'% (يجب أن يساوي 100%) · يعادل '+fmt(GD.kcal*GD.pp/400)+' جم بروتين · '+fmt(GD.kcal*GD.pc/400)+' جم كارب · '+fmt(GD.kcal*GD.pf/900)+' جم دهون';
+  }
+}
+function drawGoals(){
+  const m=GD.mode,pg=m==='g';
+  $('#goalBox').innerHTML=`<b>🎯 الأهداف اليومية</b>
+    <label>السعرات اليومية</label><input id="sK" inputmode="decimal" value="${r2(GD.kcal)}">
+    <label>طريقة تحديد الماكروز</label>
+    <div class="tabs"><button data-mode="g" class="${pg?'on':''}">بالجرام</button><button data-mode="pct" class="${pg?'':'on'}">بالنسبة %</button></div>
+    <div class="row3">
+      <div><label>بروتين ${pg?'(جم)':'(%)'}</label><input id="sP" inputmode="decimal" value="${r2(pg?GD.p:GD.pp)}"></div>
+      <div><label>كارب ${pg?'(جم)':'(%)'}</label><input id="sC" inputmode="decimal" value="${r2(pg?GD.c:GD.pc)}"></div>
+      <div><label>دهون ${pg?'(جم)':'(%)'}</label><input id="sF" inputmode="decimal" value="${r2(pg?GD.f:GD.pf)}"></div>
+    </div>
+    <div class="hint" id="sHint"></div>
+    <label>هدف الماء (عدد الأكواب، الكوب 250 مل)</label><input id="sW" inputmode="decimal" value="${r2(GD.water)}">
+    <button class="btn block" id="sSave" style="margin-top:12px">حفظ الأهداف</button>`;
+  ['#sK','#sP','#sC','#sF','#sW'].forEach(i=>{$(i).oninput=goalHint});
+  goalHint();
+  $$('#goalBox [data-mode]').forEach(b=>b.onclick=()=>{
+    readGoals();
+    const to=b.dataset.mode;
+    if(to===GD.mode)return;
+    if(to==='pct'){
+      if(GD.kcal>0){GD.pp=r1(GD.p*4/GD.kcal*100);GD.pc=r1(GD.c*4/GD.kcal*100);GD.pf=r1(GD.f*9/GD.kcal*100)}
+    }else{
+      GD.p=r1(GD.kcal*GD.pp/400);GD.c=r1(GD.kcal*GD.pc/400);GD.f=r1(GD.kcal*GD.pf/900);
+    }
+    GD.mode=to;drawGoals();
+  });
+  $('#sSave').onclick=()=>{
+    const raw=['#sK','#sP','#sC','#sF','#sW'].map(i=>num($(i).value));
+    if(raw.some(x=>isNaN(x)||x<0)){toast('الأرقام يجب أن تكون صحيحة وغير سالبة');return}
+    readGoals();
+    if(!(GD.kcal>0&&GD.kcal<=10000)){toast('أدخلي سعرات يومية صحيحة (أكبر من صفر)');return}
+    if(GD.mode==='pct'&&Math.abs(GD.pp+GD.pc+GD.pf-100)>1){toast('مجموع النسب يجب أن يساوي 100%');return}
+    const w=Math.round(GD.water);
+    if(!(w>=1&&w<=30)){toast('هدف الماء بين 1 و30 كوبًا');return}
+    S.goals={...S.goals,...GD,water:w};
+    save();toast('تم حفظ الأهداف ✓');
+  };
+}
+
+/* ---------- التصدير والاستيراد ---------- */
+function exportData(){
+  const payload={app:'calorie-tracker',version:1,exportedAt:new Date().toISOString(),data:S};
+  const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='calorie-backup-'+iso(new Date())+'.json';
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+  toast('تم تصدير النسخة الاحتياطية ✓');
+}
+function importData(file){
+  const rd=new FileReader();
+  rd.onload=()=>{
+    try{
+      let j=JSON.parse(rd.result);
+      if(j&&j.data&&typeof j.data==='object')j=j.data;
+      if(!j||typeof j!=='object'||!['foods','recipes','log','goals','fast'].some(k=>k in j))throw new Error('bad');
+      if(!confirm('سيتم استبدال كل بياناتك الحالية بمحتوى الملف. هل تريدين المتابعة؟'))return;
+      S=sanitize(j);fixup();fastInit(j.fast||{});
+      save();renderAll();toast('تم الاستيراد ✓');
+    }catch(e){toast('الملف غير صالح')}
+  };
+  rd.onerror=()=>toast('تعذّرت قراءة الملف');
+  rd.readAsText(file);
+}
+
+/* ================= الصيام المتقطع ================= */
+const PROTOS=[{k:'12:12',h:12},{k:'14:10',h:14},{k:'16:8',h:16},{k:'18:6',h:18},{k:'20:4',h:20},{k:'OMAD',h:23}];
+const clock=ms=>{const s=Math.max(0,Math.floor(ms/1000));return pad(Math.floor(s/3600))+':'+pad(Math.floor(s%3600/60))+':'+pad(s%60)};
+const hm=ms=>{const m=Math.max(0,Math.round(ms/60000));return Math.floor(m/60)+'س '+pad(m%60)+'د'};
+const tFmt=ts=>new Date(ts).toLocaleTimeString('ar-u-nu-latn',{hour:'numeric',minute:'2-digit'});
+const dFmt=ts=>new Date(ts).toLocaleDateString('ar-u-nu-latn',{weekday:'short',day:'numeric',month:'short'});
+const toInput=ts=>{const d=new Date(ts);return iso(d)+'T'+pad(d.getHours())+':'+pad(d.getMinutes())};
+const fastOk=h=>(h.end-h.start)>=h.goal*36e5-1000;
+
+function fastStreak(){
+  const done=new Set(S.fast.history.filter(fastOk).map(h=>iso(h.end)));
+  let d=iso(new Date()),n=0;
+  if(!done.has(d))d=addDays(d,-1);
+  while(done.has(d)){n++;d=addDays(d,-1)}
+  return n;
+}
+function renderFast(){
+  const F=S.fast,c=F.current,last=F.history[F.history.length-1];
+  const goal=c?c.goal:F.goal;
+  const on='background:var(--pri-soft);border-color:var(--pri);color:var(--pri);font-weight:800';
+  const chip=p=>`<button class="fav" data-p="${p.k}" style="${F.protocol===p.k?on:''}">${p.k}</button>`;
+  const since=Date.now()-30*864e5,hs=F.history.filter(h=>h.end>=since);
+  const done=hs.filter(fastOk).length;
+  const avg=hs.length?hs.reduce((a,h)=>a+(h.end-h.start),0)/hs.length:0;
+  const mx=hs.reduce((a,h)=>Math.max(a,h.end-h.start),0);
+  const streak=fastStreak();
+  $('#view-fast').innerHTML=`
+    <div class="sec-title"><span>⏱️ الصيام المتقطع</span></div>
+    <div class="favs">${PROTOS.map(chip).join('')}<button class="fav" data-p="custom" style="${F.protocol==='custom'?on:''}">مخصص</button></div>
+    <div class="hint" style="margin:0 2px">الهدف: صيام ${fmt(goal,1)} ساعة${goal<24?' · نافذة الأكل '+fmt(24-goal,1)+' ساعة':''}</div>
+    <div class="card" style="text-align:center">
+      <div class="ring" style="width:170px;height:170px;margin:4px auto 10px">
+        <svg width="170" height="170" viewBox="0 0 170 170"><circle class="bg" cx="85" cy="85" r="72"/><circle class="fg" id="fRing" cx="85" cy="85" r="72" stroke-dasharray="452.4" stroke-dashoffset="452.4"/></svg>
+        <div class="center"><div class="big" id="fBig" style="font-size:1.6rem">${c?'00:00:00':fmt(goal,1)+' س'}</div><div class="sm" id="fSmall">${c?'':'الهدف'}</div></div>
+      </div>
+      <div id="fInfo" class="muted" style="font-size:.88rem;min-height:1.4em"></div>
+      <div style="margin-top:12px;display:grid;gap:8px">
+        ${c?'<button class="btn block" id="fEnd">⏹ إنهاء الصيام</button><button class="btn ghost block" id="fEdit">تعديل وقت البداية</button>'
+           :'<button class="btn block" id="fStart">▶ ابدأ الصيام الآن</button><button class="btn ghost block" id="fPast">بدأتُ سابقًا؟ حدّدي وقت البداية</button>'}
+      </div>
+    </div>
+    <div class="sec-title"><span>📊 آخر 30 يومًا</span></div>
+    <div class="card">
+      <div class="macros" style="margin-top:0">
+        <div class="macro"><div class="nm">🔥 الاستمرارية</div><div class="val">${streak} <small>يوم</small></div></div>
+        <div class="macro"><div class="nm">⏳ المتوسط</div><div class="val">${hs.length?hm(avg):'—'}</div></div>
+        <div class="macro"><div class="nm">🏆 الأطول</div><div class="val">${hs.length?hm(mx):'—'}</div></div>
+      </div>
+      <div class="hint">${hs.length?'أتممتِ '+done+' من '+hs.length+' صيامًا حسب الهدف':'لا توجد صيامات مسجلة بعد'}</div>
+    </div>
+    <div class="sec-title"><span>🗓️ السجل</span></div>
+    <div class="card">${F.history.length?F.history.slice(-20).reverse().map(h=>{
+      const d=h.end-h.start,ok=fastOk(h);
+      return `<div class="list-item"><div class="nm">${dFmt(h.start)}<small>من ${tFmt(h.start)} إلى ${tFmt(h.end)} · الهدف ${fmt(h.goal,1)} س</small></div><b>${hm(d)}</b><span>${ok?'✅':'⏳'}</span><button class="icon-btn" data-hd="${h.id}" aria-label="حذف">✕</button></div>`;
+    }).join(''):'<div class="empty">سيظهر هنا سجل صيامك</div>'}</div>`;
+
+  /* نص المعلومات تحت الحلقة */
+  const info=$('#fInfo');
+  if(c){const end=c.start+c.goal*36e5;info.textContent='بدأ '+dFmt(c.start)+' '+tFmt(c.start)+' · هدفك ينتهي '+dFmt(end)+' '+tFmt(end)}
+  else if(last){info.textContent='آخر صيام: '+hm(last.end-last.start)+(fastOk(last)?' ✅':' ⏳')}
+  else info.textContent='ابدئي أول صيام لك عندما تكونين جاهزة';
+
+  /* الأحداث */
+  $$('#view-fast [data-p]').forEach(b=>b.onclick=()=>{
+    if(b.dataset.p==='custom'){openCustomFast();return}
+    const p=PROTOS.find(x=>x.k===b.dataset.p);
+    F.protocol=p.k;F.goal=p.h;
+    if(F.current)F.current.goal=p.h;
+    save();renderFast();
+  });
+  const st=$('#fStart');if(st)st.onclick=()=>{F.current={start:Date.now(),goal:F.goal};save();renderFast();toast('بدأ الصيام ⏱️')};
+  const ps=$('#fPast');if(ps)ps.onclick=openStartTime;
+  const ed=$('#fEdit');if(ed)ed.onclick=openStartTime;
+  const en=$('#fEnd');if(en)en.onclick=endFast;
+  $$('#view-fast [data-hd]').forEach(b=>b.onclick=()=>{
+    if(!confirm('حذف هذا الصيام من السجل؟'))return;
+    F.history=F.history.filter(h=>h.id!==b.dataset.hd);
+    save();renderFast();
+  });
+  if(c)tickFast();
+}
+function tickFast(){
+  const c=S.fast.current,ring=$('#fRing');
+  if(!c||!ring)return;
+  const el=Date.now()-c.start,goalMs=c.goal*36e5;
+  ring.style.strokeDashoffset=452.4*(1-Math.min(el/goalMs,1));
+  $('#fBig').textContent=clock(el);
+  $('#fSmall').textContent=el>=goalMs?'🎉 أتممتِ الهدف (+'+hm(el-goalMs)+')':'المتبقي '+hm(goalMs-el);
+}
+function endFast(){
+  const F=S.fast,c=F.current;
+  if(!c)return;
+  const end=Date.now(),dur=end-c.start;
+  if(dur<5*60000){F.current=null;save();renderFast();toast('أُلغي الصيام (أقل من 5 دقائق)');return}
+  if(!confirm('إنهاء الصيام الآن؟ مدة الصيام: '+hm(dur)))return;
+  F.history.push({id:uid(),start:c.start,end,goal:c.goal});
+  F.current=null;save();renderFast();
+  toast(dur>=c.goal*36e5-1000?'ما شاء الله! أتممتِ هدفك 🎉':'تم حفظ الصيام');
+}
+function openStartTime(){
+  const F=S.fast,cur=F.current;
+  const md=openModal(`<h3>وقت بداية الصيام <button class="icon-btn" data-close aria-label="إغلاق">✕</button></h3>
+    <label>متى بدأ صيامك؟</label>
+    <input type="datetime-local" id="stI" value="${toInput(cur?cur.start:Date.now())}" max="${toInput(Date.now())}">
+    <div class="hint">يمكن الرجوع حتى 72 ساعة.</div>
+    <div class="row" style="margin-top:12px"><button class="btn block" id="stOk">حفظ</button><button class="btn ghost block" data-close>إلغاء</button></div>`);
+  $('#stOk',md).onclick=()=>{
+    const t=new Date($('#stI',md).value).getTime();
+    if(!t||isNaN(t)){toast('اختاري وقتًا صحيحًا');return}
+    if(t>Date.now()){toast('لا يمكن أن يكون الوقت في المستقبل');return}
+    if(Date.now()-t>72*36e5){toast('الحد الأقصى 72 ساعة');return}
+    F.current={start:t,goal:cur?cur.goal:F.goal};
+    save();closeModal();renderFast();
+  };
+}
+function openCustomFast(){
+  const F=S.fast;
+  const md=openModal(`<h3>مدة صيام مخصصة <button class="icon-btn" data-close aria-label="إغلاق">✕</button></h3>
+    <label>عدد ساعات الصيام</label><input id="cuH" inputmode="decimal" value="${F.protocol==='custom'?r2(F.goal):''}" placeholder="مثال: 15">
+    <div class="row" style="margin-top:12px"><button class="btn block" id="cuOk">تطبيق</button><button class="btn ghost block" data-close>إلغاء</button></div>`);
+  $('#cuOk',md).onclick=()=>{
+    const h=num($('#cuH',md).value);
+    if(!(h>=1&&h<=72)){toast('أدخلي عدد ساعات بين 1 و72');return}
+    F.protocol='custom';F.goal=h;
+    if(F.current)F.current.goal=h;
+    save();closeModal();renderFast();
+  };
+  setTimeout(()=>$('#cuH',md).focus(),60);
+}
+/* يضيف تبويب الصيام وقسمه إلى الصفحة */
+function injectFast(){
+  if($('#view-fast'))return;
+  const sec=document.createElement('section');
+  sec.id='view-fast';sec.className='view';
+  $('main').appendChild(sec);
+  const btn=document.createElement('button');
+  btn.dataset.v='fast';btn.innerHTML='<span>⏱️</span>الصيام';
+  const nav=$('.nav-b .in');
+  nav.insertBefore(btn,nav.lastElementChild);
+}
+
+/* ================= تشغيل التطبيق ================= */
+function init(){
+  injectFast();
+  fixup();
+  fastInit();
+  views.set=renderSet;
+  views.fast=renderFast;
+  bindStatic();
+  setInterval(()=>{if(U.view==='fast'&&S.fast.current)tickFast()},1000);
+  save();
+  show('day');
+}
+init();
+</script>
+</body>
+</html>
